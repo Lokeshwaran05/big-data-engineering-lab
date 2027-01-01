@@ -55,6 +55,10 @@ folder on `PATH`. Without `hadoop.dll`, everything that writes files with Spark 
 
 Every connector also has a health check, such as `mysql_health_check`, that does not start Spark.
 
+`rest_read` fetches pages found by number or offset in parallel. Set `REST_PARALLEL_REQUESTS`
+(default 8) and `REST_REQUESTS_PER_SECOND` to what the provider allows. Cursor and link pages are
+fetched one by one, because each one says where the next one is.
+
 "Driver process" means the rows pass through the memory of the Python process, so those connectors
 suit small and medium data and do not measure Spark's parallel reading. They are used where no
 Spark connector supports Spark 4:
@@ -173,7 +177,7 @@ python -m mock_services.flight_server
 | `files` | Spark writing, grouping, joining and sorting Parquet files |
 | `postgres` | The PostgreSQL connector with 1, 4 and 8 connections |
 | `api` | Fetching API pages with 1 to 128 requests open at once |
-| `rest` | The REST connector reading pages and sending webhooks |
+| `rest` | The REST connector reading pages with 1, 8 and 32 requests at once, and sending webhooks |
 | `backlog` | `kafka_stream` working through waiting events |
 | `steady` | Delay from sending to saving, for `--sizes` events a second |
 | `report` | Nothing: shows every saved result |

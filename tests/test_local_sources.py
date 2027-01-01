@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 
+import httpx
 import pytest
 
 from connectors import (
@@ -121,6 +122,97 @@ def test_rest_reports_truncation(api, spark):
 
 def test_rest_waits_for_rate_limit(api, spark):
     assert rest_connector.rest_read({"path": "/limited"}).row_count == 1
+
+
+class PagedApi:
+    """An in-memory API that rejects requests over its limit of open ones."""
+
+    def __init__(self, monkeypatch, limit=100, sizes=(), **settings):
+        self.limit, self.sizes = limit, sizes
+        self.open = self.most_open = self.rejected = 0
+        self.started, self.lock = [], threading.Lock()
+        for name, value in settings.items():
+            monkeypatch.setenv(f"REST_{name}", str(value))
+        transport = httpx.MockTransport(self.answer)
+        monkeypatch.setattr(
+            rest_connector,
+            "_client",
+            lambda: httpx.Client(transport=transport, base_url="http://x"),
+        )
+
+    def answer(self, request):
+        with self.lock:
+            self.started.append(time.monotonic())
+            if self.open >= self.limit:
+                self.rejected += 1
+                return httpx.Response(429, headers={"Retry-After": "0.01"})
+            self.open += 1
+            self.most_open = max(self.most_open, self.open)
+        time.sleep(0.02)
+        start = int(request.url.params.get("offset", 0))
+        if page := request.url.params.get("page"):
+            start = (int(page) - 1) * 10
+        size = self.sizes[start % len(self.sizes)] if self.sizes else 10
+        with self.lock:
+            self.open -= 1
+        return httpx.Response(200, json=[{"id": i} for i in range(start, min(start + size, 205))])
+
+
+def read_ids(**arguments):
+    result = rest_connector.rest_read({"path": "/", **arguments})
+    assert result.ok, result.metadata
+    return [row.id for row in result.spark_df.collect()], result.metadata
+
+
+BY_PAGE = {"pagination": "page"}
+BY_OFFSET = {"pagination": "offset", "page_param": "offset"}
+
+
+@pytest.mark.parametrize("arguments", [BY_PAGE, BY_OFFSET], ids=["page", "offset"])
+def test_rest_reads_pages_in_parallel(spark, monkeypatch, arguments):
+    api = PagedApi(monkeypatch, PARALLEL_REQUESTS=8)
+    ids, metadata = read_ids(**arguments)
+    assert ids == list(range(205))  # In order, with nothing missing or repeated.
+    assert 4 <= api.most_open <= 8
+    assert metadata["truncated"] is False
+
+
+def test_rest_slows_down_when_the_api_is_busy(spark, monkeypatch):
+    api = PagedApi(monkeypatch, limit=1, PARALLEL_REQUESTS=32)
+    assert read_ids(**BY_PAGE)[0] == list(range(205))
+    assert 0 < api.rejected < 20
+
+
+def test_rest_keeps_to_the_requests_per_second(spark, monkeypatch):
+    api = PagedApi(monkeypatch, PARALLEL_REQUESTS=8, REQUESTS_PER_SECOND=50)
+    read_ids(**BY_PAGE)
+    started = sorted(api.started)
+    assert (started[-1] - started[0]) / (len(started) - 1) > 0.019
+
+
+def test_rest_handles_uneven_offset_pages(spark, monkeypatch):
+    PagedApi(monkeypatch, sizes=(10, 7, 9), PARALLEL_REQUESTS=8)
+    assert read_ids(**BY_OFFSET)[0] == list(range(205))
+
+
+def test_rest_parallel_reads_respect_max_pages(spark, monkeypatch):
+    api = PagedApi(monkeypatch, PARALLEL_REQUESTS=8)
+    ids, metadata = read_ids(**BY_PAGE, max_pages=6)
+    assert ids == list(range(60))
+    assert (metadata["pages"], metadata["truncated"], len(api.started)) == (6, True, 6)
+
+
+def test_rest_stops_at_the_first_error(monkeypatch):
+    api = PagedApi(monkeypatch, PARALLEL_REQUESTS=4)
+    answer = api.answer
+    broken = lambda request: (  # noqa: E731
+        httpx.Response(500) if request.url.params["page"] == "5" else answer(request)
+    )
+    client = lambda: httpx.Client(transport=httpx.MockTransport(broken), base_url="http://x")  # noqa: E731
+    monkeypatch.setattr(rest_connector, "_client", client)
+    result = rest_connector.rest_read({"path": "/", **BY_PAGE})
+    assert result.metadata["error_type"] == "HTTPStatusError"
+    assert len(api.started) < 12
 
 
 def test_rest_token_stays_on_the_configured_server(api):

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
@@ -9,7 +13,7 @@ from pydantic import Field, field_validator
 
 from connectors.base import ConnectorResult, connector_tool, success
 from connectors.connections import RestConnection
-from connectors.http import auth_headers, dig, send
+from connectors.http import Pace, auth_headers, dig, send
 from connectors.spark import (
     DocumentOutput,
     ViewSource,
@@ -73,10 +77,12 @@ class RestWriteInput(ViewSource):
 
 def _client() -> httpx.Client:
     settings = RestConnection.from_env()
+    connections = settings.parallel_requests
     return httpx.Client(
         base_url=settings.base_url,
         headers=auth_headers(settings.secret("token")),
         timeout=settings.timeout,
+        limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections),
     )
 
 
@@ -87,6 +93,90 @@ def _same_server(client: httpx.Client, url: str) -> str:
     if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port):
         raise PermissionError(f"The next page is on another server: {target.host}")
     return str(target)
+
+
+def _pace() -> Pace:
+    settings = RestConnection.from_env()
+    return Pace(settings.parallel_requests, settings.requests_per_second)
+
+
+def _first_query(params: RestReadInput) -> dict[str, Any]:
+    size = {params.size_param: params.page_size} if params.size_param else {}
+    return {**params.params, **size}
+
+
+def _records(body: Any, params: RestReadInput) -> list[Any]:
+    records = dig(body, params.records_path)
+    if isinstance(records, dict) and params.pagination == "none":
+        records = [records]
+    if not isinstance(records, list):
+        raise ValueError(f"No list of records at records_path {params.records_path!r}")
+    return records
+
+
+def _numbered_pages(
+    client: httpx.Client, pace: Pace, params: RestReadInput
+) -> Iterator[tuple[list[Any], bool]]:
+    """Fetch several pages at once, and give each one in order with whether more may follow."""
+
+    def fetch(position: int) -> list[Any]:
+        query = {**_first_query(params), params.page_param: position}
+        return _records(send(client, "GET", params.path, pace=pace, params=query).json(), params)
+
+    by_offset = params.pagination == "offset"
+    position = 0 if by_offset else params.first_page
+    step = 0 if by_offset else 1  # The first page shows how many records each offset page has.
+    even = True
+    waiting: deque[tuple[int, Future[list[Any]]]] = deque()
+    with ThreadPoolExecutor(pace.parallel) as pool:
+        try:
+            for done in range(params.max_pages):
+                # Starting slowly avoids many needless requests when there are few pages.
+                ahead = min(pace.parallel, done + 1, params.max_pages - done) if even else 1
+                while len(waiting) < ahead:
+                    waiting.append((position, pool.submit(fetch, position)))
+                    position += step
+                start, page = waiting.popleft()
+                records = page.result()
+                yield records, bool(records)
+                if not records:
+                    return
+                if by_offset and len(records) != step:
+                    # Later pages would skip or repeat records, so continue from the real position.
+                    even = step == 0
+                    step = len(records)
+                    position = start + step
+                    for _, later in waiting:
+                        later.cancel()
+                    waiting.clear()
+        finally:
+            pace.close()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _linked_pages(
+    client: httpx.Client, pace: Pace, params: RestReadInput
+) -> Iterator[tuple[list[Any], bool]]:
+    """Fetch pages one by one, because each one says where the next one is."""
+    url, query = params.path, _first_query(params)
+    more = True
+    for _ in range(params.max_pages):
+        response = send(client, "GET", url, pace=pace, params=query)
+        body = response.json()
+        if params.pagination == "cursor":
+            cursor = dig(body, params.cursor_path)
+            more = cursor not in (None, "") and cursor != query.get(params.page_param)
+            query[params.page_param] = cursor
+        elif params.pagination == "link":
+            link = response.links.get("next", {}).get("url")
+            more = link is not None
+            if more:
+                url, query = _same_server(client, link), None
+        else:
+            more = False
+        yield _records(body, params), more
+        if not more:
+            return
 
 
 @connector_tool("rest_health_check")
@@ -105,49 +195,24 @@ def rest_read(
 ) -> ConnectorResult:
     """Read records from a REST API into a Spark DataFrame, following pagination.
 
-    Waits when the API reports a rate limit. Use `explode` and `flatten` to turn nested JSON
-    into table rows. `metadata.truncated` is true if `max_pages` stopped the read early.
+    Pages found by number or offset are fetched several at a time, up to the connection's
+    limits. It waits and slows down when the API reports a rate limit. Use `explode` and
+    `flatten` to turn nested JSON into table rows. `metadata.truncated` is true if `max_pages`
+    stopped the read early.
     """
-    query: dict[str, Any] = dict(params.params)
-    if params.size_param:
-        query[params.size_param] = params.page_size
-    if params.pagination == "page":
-        query[params.page_param] = params.first_page
-    elif params.pagination == "offset":
-        query[params.page_param] = 0
-
-    rows: list[dict[str, Any]] = []
-    url, pages, more = params.path, 0, True
     with _client() as client:
-        while more and pages < params.max_pages:
-            response = send(client, "GET", url, params=query)
-            pages += 1
-            body = response.json()
-            records = dig(body, params.records_path)
-            if isinstance(records, dict) and params.pagination == "none":
-                records = [records]
-            if not isinstance(records, list):
-                raise ValueError(f"No list of records at records_path {params.records_path!r}")
-            rows += [r if isinstance(r, dict) else {"value": r} for r in records]
-
-            if params.pagination == "page":
-                more = bool(records)
-                query[params.page_param] += 1
-            elif params.pagination == "offset":
-                more = bool(records)
-                query[params.page_param] += len(records)
-            elif params.pagination == "cursor":
-                cursor = dig(body, params.cursor_path)
-                more = cursor not in (None, "") and cursor != query.get(params.page_param)
-                query[params.page_param] = cursor
-            elif params.pagination == "link":
-                link = response.links.get("next", {}).get("url")
-                more = link is not None
-                if more:
-                    url, query = _same_server(client, link), None
-            else:
-                more = False
-    return rows_result(rows, params, spark, pages=pages, truncated=more)
+        pace = _pace()
+        if params.pagination in ("page", "offset"):
+            pages = _numbered_pages(client, pace, params)
+        else:
+            pages = _linked_pages(client, pace, params)
+        rows: list[dict[str, Any]] = []
+        count, more = 0, True
+        with contextlib.closing(pages):
+            for records, more in pages:  # noqa: B007 - the last value is used below
+                rows += [r if isinstance(r, dict) else {"value": r} for r in records]
+                count += 1
+    return rows_result(rows, params, spark, pages=count, truncated=more)
 
 
 @connector_tool("rest_write", RestWriteInput)
@@ -160,9 +225,11 @@ def rest_write(
     """
     df = resolve_source(params.source_view, df)
     count = requests = 0
+    pace = _pace()
     with _client() as client:
         for rows in iter_batches(df, params.batch_size):
-            send(client, params.method, params.path, json=[json_safe(row) for row in rows])
+            body = [json_safe(row) for row in rows]
+            send(client, params.method, params.path, pace=pace, json=body)
             count += len(rows)
             requests += 1
     return success(row_count=count, requests=requests)

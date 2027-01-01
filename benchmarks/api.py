@@ -23,12 +23,24 @@ URL = f"http://127.0.0.1:{PORT}"
 
 
 @contextmanager
+def _environment(name: str, value: str) -> Iterator[None]:
+    previous = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = previous
+
+
+@contextmanager
 def server(pages: int) -> Iterator[None]:
     """Run the test API in its own process and point the REST connector to it."""
     command = [sys.executable, "-m", "uvicorn", "benchmarks.api_server:app"]
     command += ["--port", str(PORT), "--log-level", "critical"]
     environment = os.environ | {"BENCHMARK_API_PAGES": str(pages)}
-    previous = os.environ.get("REST_BASE_URL")
     process = subprocess.Popen(command, env=environment)
     try:
         for _ in range(60):
@@ -39,15 +51,11 @@ def server(pages: int) -> Iterator[None]:
                 time.sleep(0.5)
         else:
             raise TimeoutError("The test API did not start")
-        os.environ["REST_BASE_URL"] = URL
-        yield
+        with _environment("REST_BASE_URL", URL):
+            yield
     finally:
         process.terminate()
         process.wait(10)
-        if previous is None:
-            os.environ.pop("REST_BASE_URL", None)
-        else:
-            os.environ["REST_BASE_URL"] = previous
 
 
 def fetch(pages: int, requests: int) -> int:
@@ -78,7 +86,7 @@ def run(results: Results, sizes: list[int], parallel: tuple[int, ...] = (1, 8, 3
                 results.measure("api", "fetch pages", total, read, parallel=requests)
 
 
-def connector(results: Results, sizes: list[int]) -> None:
+def connector(results: Results, sizes: list[int], parallel: tuple[int, ...] = (1, 8, 32)) -> None:
     spark = get_spark()
     spark.sparkContext.setLogLevel("ERROR")
     for records in sizes:
@@ -98,6 +106,8 @@ def connector(results: Results, sizes: list[int]) -> None:
                 request = {"path": "webhook", "batch_size": PAGE_SIZE}
                 check(rest_connector.rest_write(request, df=rows))
 
-            results.measure("api", "REST connector read", total, read)
+            for requests in parallel:
+                with _environment("REST_PARALLEL_REQUESTS", str(requests)):
+                    results.measure("api", "REST connector read", total, read, parallel=requests)
             results.measure("api", "REST connector webhook", total, write)
         rows.unpersist()

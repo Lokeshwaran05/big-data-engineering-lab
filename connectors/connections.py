@@ -437,6 +437,9 @@ class RestConnection(_Connection):
     base_url: str = "http://localhost:8000"
     token: SecretStr = _NO_PASSWORD
     timeout: float = Field(30.0, gt=0)
+    # The most the provider allows. 0 requests per second means no limit.
+    parallel_requests: int = Field(8, ge=1, le=64)
+    requests_per_second: float = Field(0, ge=0)
 
 
 class GraphQLConnection(_Connection):
