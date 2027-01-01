@@ -6,9 +6,9 @@ import functools
 import inspect
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _MAX_ERROR_CHARS = 1000
 
 
-class Status(str, Enum):
+class Status(StrEnum):
     SUCCESS = "success"
     ERROR = "error"
 
@@ -62,6 +62,7 @@ class ConnectorTool:
     description: str
     input_model: type[ToolInput]
     function: Callable[..., ConnectorResult]
+    connector: str
 
 
 TOOL_REGISTRY: dict[str, ConnectorTool] = {}
@@ -82,6 +83,13 @@ def _failure(exc: Exception) -> ConnectorResult:
     causes = [line.strip() for line in full.splitlines() if line.startswith("Caused by:")]
     if causes and causes[-1] not in message:
         message = f"{message}\n{causes[-1][:_MAX_ERROR_CHARS]}"
+    if "NativeIO$Windows" in full:
+        message = (
+            "Spark cannot write or list files because hadoop.dll is missing. Put the hadoop.dll "
+            "for your Hadoop version in %HADOOP_HOME%\\bin, next to winutils.exe."
+        )
+    if isinstance(exc, ModuleNotFoundError):
+        message += ". Install the optional clients with: uv pip install -e '.[all]'"
     return ConnectorResult(
         status=Status.ERROR,
         metadata={"error_type": type(exc).__name__, "error": redact(message)},
@@ -117,15 +125,27 @@ def connector_tool(name: str, input_model: type[ToolInput] = NoInput):
             return result
 
         TOOL_REGISTRY[name] = ConnectorTool(
-            name, inspect.getdoc(function) or name, input_model, wrapper
+            name=name,
+            description=inspect.getdoc(function) or name,
+            input_model=input_model,
+            function=wrapper,
+            connector=function.__module__.rsplit(".", 1)[-1].removesuffix("_connector"),
         )
         return wrapper
 
     return decorate
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    """Return each tool's ``name``, ``description`` and JSON ``input_schema``."""
+def tool_definitions(connectors: Collection[str] | None = None) -> list[dict[str, Any]]:
+    """Return each tool's ``name``, ``description`` and JSON ``input_schema``.
+
+    Pass the connectors the agent needs, e.g. ``["postgres", "kafka"]``. Models choose tools
+    less reliably, and cost more, when given dozens they will not use.
+    """
+    available = {tool.connector for tool in TOOL_REGISTRY.values()}
+    unknown = sorted(set(connectors or ()) - available)
+    if unknown:
+        raise ValueError(f"Unknown connectors {unknown}. Choose from {sorted(available)}")
     return [
         {
             "name": tool.name,
@@ -133,6 +153,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "input_schema": tool.input_model.model_json_schema(),
         }
         for tool in TOOL_REGISTRY.values()
+        if connectors is None or tool.connector in connectors
     ]
 
 

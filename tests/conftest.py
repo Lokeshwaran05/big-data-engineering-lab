@@ -37,6 +37,8 @@ def environment(tmp_path_factory):
         patch.setenv("DUCKDB_STAGING_DIR", str(root / "staging"))
         patch.setenv("DUCKDB_ALLOW_EXTERNAL_ACCESS", "false")
         patch.setenv("REDIS_KEY_PREFIX", "lakebench-test:")
+        patch.setenv("FILES_BASE_DIR", str(root / "files"))
+        patch.setenv("DLT_DATA_DIR", str(root / "dlt"))
         patch.setenv("SPARK_MASTER", "local[2]")
         # Setting it, even to "", stops the value in .env from being used.
         patch.setenv("SPARK_WORKSPACE_DIR", os.environ.get("SPARK_WORKSPACE_DIR", ""))
@@ -52,6 +54,8 @@ def environment(tmp_path_factory):
             for service in ("POSTGRES", "REDIS"):
                 patch.setenv(f"{service}_HOST", "127.0.0.1")
                 patch.setenv(f"{service}_PORT", str(_free_port()))
+            patch.setenv("SPARK_CONNECTORS", "postgres")
+        (root / "files").mkdir()
         yield
 
 
@@ -108,6 +112,13 @@ def redis_server(environment):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield
     server.shutdown()
+
+
+@pytest.fixture
+def spark_files():
+    """Skip tests that write files with Spark where Windows lacks the native library."""
+    if os.name == "nt" and not shutil.which("hadoop.dll"):
+        pytest.skip("Spark needs hadoop.dll on PATH to write files on Windows")
 
 
 @pytest.fixture(scope="session")

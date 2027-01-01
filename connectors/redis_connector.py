@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import redis
@@ -81,8 +81,8 @@ def _client_for(settings: RedisConnection) -> redis.Redis:
     )
 
 
-def _connect() -> tuple[redis.Redis, str]:
-    settings = RedisConnection.from_env()
+def _connect(settings: RedisConnection | None = None) -> tuple[redis.Redis, str]:
+    settings = settings or RedisConnection.from_env()
     return _client_for(settings), settings.key_prefix
 
 
@@ -94,23 +94,16 @@ def _encode(mapping: dict[str, Any]) -> dict[str, str]:
     }
 
 
-@connector_tool("redis_health_check")
-def health_check() -> ConnectorResult:
-    """Check that Redis is reachable and accepts the configured credentials."""
-    client, prefix = _connect()
+def ping(settings: RedisConnection | None = None) -> ConnectorResult:
+    """Shared with the Valkey connector, as are ``write_key`` and ``read_key``."""
+    client, prefix = _connect(settings)
     start = time.perf_counter()
     client.ping()
     return success(latency_ms=round((time.perf_counter() - start) * 1000, 3), key_prefix=prefix)
 
 
-@connector_tool("redis_write", RedisWriteInput)
-def redis_write(params: RedisWriteInput | dict[str, Any]) -> ConnectorResult:
-    """Save state in Redis as a string (`value`) or a hash (`mapping`).
-
-    Use a hash for records whose fields change independently. Hash values that are not
-    strings are stored as JSON. `row_count` is the number of values written.
-    """
-    client, prefix = _connect()
+def write_key(params: RedisWriteInput, settings: RedisConnection | None = None) -> ConnectorResult:
+    client, prefix = _connect(settings)
     key = prefix + params.key
     if params.mapping is None:
         client.set(key, params.value, ex=params.ttl_seconds)
@@ -124,14 +117,8 @@ def redis_write(params: RedisWriteInput | dict[str, Any]) -> ConnectorResult:
     return success(row_count=len(params.mapping), key=params.key, type="hash")
 
 
-@connector_tool("redis_read", RedisReadInput)
-def redis_read(params: RedisReadInput | dict[str, Any]) -> ConnectorResult:
-    """Read a string or hash from Redis into `metadata.value`.
-
-    A missing key is not an error: it returns `row_count` 0 and a null value. Values come
-    back as strings, as stored.
-    """
-    client, prefix = _connect()
+def read_key(params: RedisReadInput, settings: RedisConnection | None = None) -> ConnectorResult:
+    client, prefix = _connect(settings)
     key = prefix + params.key
     kind = client.type(key)
     if kind == "none":
@@ -147,6 +134,32 @@ def redis_read(params: RedisReadInput | dict[str, Any]) -> ConnectorResult:
     return success(row_count=count, key=params.key, type=kind, value=value)
 
 
+@connector_tool("redis_health_check")
+def health_check() -> ConnectorResult:
+    """Check that Redis is reachable and accepts the configured credentials."""
+    return ping()
+
+
+@connector_tool("redis_write", RedisWriteInput)
+def redis_write(params: RedisWriteInput | dict[str, Any]) -> ConnectorResult:
+    """Save state in Redis as a string (`value`) or a hash (`mapping`).
+
+    Use a hash for records whose fields change independently. Hash values that are not
+    strings are stored as JSON. `row_count` is the number of values written.
+    """
+    return write_key(params)
+
+
+@connector_tool("redis_read", RedisReadInput)
+def redis_read(params: RedisReadInput | dict[str, Any]) -> ConnectorResult:
+    """Read a string or hash from Redis into `metadata.value`.
+
+    A missing key is not an error: it returns `row_count` 0 and a null value. Values come
+    back as strings, as stored.
+    """
+    return read_key(params)
+
+
 @connector_tool("redis_log_benchmark", BenchmarkLogInput)
 def log_benchmark(params: BenchmarkLogInput | dict[str, Any]) -> ConnectorResult:
     """Record the metrics of a benchmark run, with the time it was logged.
@@ -154,7 +167,7 @@ def log_benchmark(params: BenchmarkLogInput | dict[str, Any]) -> ConnectorResult
     Use redis_list_benchmarks to read the runs back.
     """
     client, prefix = _connect()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = {**params.metrics, "logged_at": now.isoformat()}
     with client.pipeline(transaction=True) as pipe:
         pipe.hset(f"{prefix}bench:run:{params.run_id}", mapping=_encode(record))

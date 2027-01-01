@@ -1,0 +1,182 @@
+# Local services for the connectors. Start only the group you need, because all of them together
+# need far more memory than a laptop has:
+#
+#   docker compose --profile sql up -d
+#
+# Passwords come from .env. Ports are only reachable from this machine.
+
+services:
+  mysql:
+    image: mysql:8.4
+    profiles: [sql]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_DATABASE: bench
+    ports: ["127.0.0.1:3306:3306"]
+  mariadb:
+    image: mariadb:11.4
+    profiles: [sql]
+    command: --log-bin
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MYSQL_PASSWORD:-}
+      MARIADB_DATABASE: bench
+    ports: ["127.0.0.1:3307:3306"]
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [sql]
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+    ports: ["127.0.0.1:8123:8123"]
+  trino:
+    image: trinodb/trino:476
+    profiles: [sql]
+    ports: ["127.0.0.1:8080:8080"]
+  ignite:
+    image: apacheignite/ignite:2.17.0
+    profiles: [sql]
+    ports: ["127.0.0.1:10800:10800"]
+
+  redis:
+    image: redis:7
+    profiles: [cache]
+    command: redis-server --requirepass "${REDIS_PASSWORD:-}"
+    ports: ["127.0.0.1:6379:6379"]
+  valkey:
+    image: valkey/valkey:8
+    profiles: [cache]
+    command: valkey-server --requirepass "${VALKEY_PASSWORD:-}"
+    ports: ["127.0.0.1:6380:6379"]
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    profiles: [cache]
+    command: dragonfly --logtostderr --requirepass=${VALKEY_PASSWORD:-} --proactor_threads=2 --maxmemory=512mb
+    ulimits: {memlock: -1}
+    ports: ["127.0.0.1:6381:6379"]
+  memcached:
+    image: memcached:1.6
+    profiles: [cache]
+    ports: ["127.0.0.1:11211:11211"]
+
+  mongodb:
+    image: mongo:8.0
+    profiles: [nosql]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USER:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD:-}
+    ports: ["127.0.0.1:27017:27017"]
+  neo4j:
+    image: neo4j:5
+    profiles: [nosql]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-}
+    ports: ["127.0.0.1:7687:7687"]
+
+  cassandra:
+    image: cassandra:5.0
+    profiles: [cassandra]
+    environment:
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 200M
+    ports: ["127.0.0.1:9042:9042"]
+  scylla:
+    image: scylladb/scylla:6.2
+    profiles: [cassandra]
+    command: --smp 1 --memory 1G --overprovisioned 1 --developer-mode 1
+    ports: ["127.0.0.1:9043:9042"]
+
+  opensearch:
+    image: opensearchproject/opensearch:3.1.0
+    profiles: [search]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    ports: ["127.0.0.1:9200:9200"]
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.1.0
+    profiles: [search]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    ports: ["127.0.0.1:9201:9200"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    profiles: [vector]
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+    ports: ["127.0.0.1:6333:6333"]
+  pgvector:
+    image: pgvector/pgvector:pg17
+    profiles: [vector]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+
+  milvus:
+    image: milvusdb/milvus:v2.6.28
+    profiles: [vector]
+    command: milvus run standalone
+    security_opt: ["seccomp:unconfined"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    configs:
+      - source: milvus-etcd
+        target: /milvus/configs/embedEtcd.yaml
+    ports: ["127.0.0.1:19530:19530"]
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest  # MinIO no longer publishes its own images.
+    profiles: [storage]
+    command: server /tmp/data
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-}
+    ports: ["127.0.0.1:9000:9000"]
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    profiles: [storage]
+    command: server -s3 -dir=/data
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-}
+    ports: ["127.0.0.1:8333:8333"]
+
+  kafka:
+    image: apache/kafka:4.1.0
+    profiles: [streaming]
+    ports: ["127.0.0.1:9092:9092"]
+  redpanda:
+    image: redpandadata/redpanda:v25.2.1
+    profiles: [streaming]
+    command: >-
+      redpanda start --mode dev-container --smp 1 --memory 1G
+      --kafka-addr 0.0.0.0:19092 --advertise-kafka-addr localhost:19092
+    ports: ["127.0.0.1:19092:19092"]
+  pulsar:
+    image: apachepulsar/pulsar:4.0.6
+    profiles: [streaming]
+    command: bin/pulsar standalone --no-functions-worker
+    environment:
+      PULSAR_MEM: -Xms512m -Xmx1g
+    ports: ["127.0.0.1:6650:6650", "127.0.0.1:8081:8080"]
+  mosquitto:
+    image: eclipse-mosquitto:2
+    profiles: [streaming]
+    command: mosquitto -c /mosquitto-no-auth.conf
+    ports: ["127.0.0.1:1883:1883"]
+
+configs:
+  milvus-etcd:
+    content: |
+      listen-client-urls: http://0.0.0.0:2379
+      advertise-client-urls: http://0.0.0.0:2379
+      quota-backend-bytes: 4294967296
+      auto-compaction-mode: revision
+      auto-compaction-retention: '1000'

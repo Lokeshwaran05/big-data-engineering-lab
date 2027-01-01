@@ -1,14 +1,70 @@
-"""Connectors for lakehouse-agent-bench, callable from Python or as AI agent tools."""
+"""Connectors for lakehouse-agent-bench, callable from Python or as AI agent tools.
 
-from connectors import duckdb_connector, postgres_connector, redis_connector
+Importing this package registers every tool. Client libraries other than the core ones are
+only imported when a tool that needs them runs.
+"""
+
+from connectors import (
+    cassandra_connector,
+    clickhouse_connector,
+    debezium_connector,
+    dlt_connector,
+    duckdb_connector,
+    filesystem_connector,
+    flight_connector,
+    graphql_connector,
+    ignite_connector,
+    kafka_connector,
+    meltano_connector,
+    memcached_connector,
+    milvus_connector,
+    mongodb_connector,
+    mqtt_connector,
+    mysql_connector,
+    neo4j_connector,
+    object_storage_connector,
+    opensearch_connector,
+    pgvector_connector,
+    postgres_connector,
+    pulsar_connector,
+    qdrant_connector,
+    redis_connector,
+    rest_connector,
+    trino_connector,
+    valkey_connector,
+)
 from connectors.base import ConnectorResult, Status, invoke_tool, tool_definitions
 
 __all__ = [
     "ConnectorResult",
     "Status",
+    "cassandra_connector",
+    "clickhouse_connector",
+    "debezium_connector",
+    "dlt_connector",
     "duckdb_connector",
+    "filesystem_connector",
+    "flight_connector",
+    "graphql_connector",
+    "ignite_connector",
     "invoke_tool",
+    "kafka_connector",
+    "meltano_connector",
+    "memcached_connector",
+    "milvus_connector",
+    "mongodb_connector",
+    "mqtt_connector",
+    "mysql_connector",
+    "neo4j_connector",
+    "object_storage_connector",
+    "opensearch_connector",
+    "pgvector_connector",
     "postgres_connector",
+    "pulsar_connector",
+    "qdrant_connector",
     "redis_connector",
+    "rest_connector",
     "tool_definitions",
+    "trino_connector",
+    "valkey_connector",
 ]
