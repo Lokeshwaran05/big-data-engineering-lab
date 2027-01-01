@@ -21,13 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { test: files, sizes: "1m,10m,100m" }
-          - { test: postgres, sizes: "1m,10m" }
-          - { test: api, sizes: "1m" }
-          - { test: rest, sizes: "100k,1m" }
-          - { test: backlog, sizes: "1m,10m" }
-          - { test: steady, sizes: "1k,10k,50k,100k" }
-    name: ${{ matrix.test }}
+          - { test: backlog, sizes: "1m,10m", copy: 1 }
+          - { test: backlog, sizes: "1m,10m", copy: 2 }
+          - { test: backlog, sizes: "1m,10m", copy: 3 }
+          - { test: steady, sizes: "1k,10k,50k,100k", copy: 1 }
+          - { test: steady, sizes: "50k,100k,200k", copy: 2 }
+    name: ${{ matrix.test }} ${{ matrix.copy }}
     env:
       SPARK_MASTER: local[4]
     steps:
@@ -56,6 +55,8 @@ jobs:
           echo "::notice title=machine::$(lscpu | grep 'Model name' | tr -s ' ') $(free -g | awk 'NR==2{print $2}') GB"
           echo "::notice title=result::$(grep '^JSON ' out.txt)"
           { echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - if: failure() && (matrix.test == 'backlog' || matrix.test == 'steady')
+        run: echo "::error title=output::$(docker compose logs kafka --since 10m | grep -v INFO | tail -c 3000 | tr '\n' '~')"
 
   # A small Mac, to check that the guide in docs/mac-benchmark.md works.
   macos:

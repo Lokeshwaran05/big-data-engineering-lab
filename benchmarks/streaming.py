@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from benchmarks.batch import check
@@ -26,20 +28,36 @@ def _create_topic(name: str, partitions: int) -> None:
     client.create_topics([NewTopic(name, partitions, 1)])[name].result(30)
 
 
-def _delete_topic(name: str) -> None:
-    """Free the disk space. A failure is only reported, so that it does not lose a result."""
+@contextmanager
+def _topics() -> Iterator[list[str]]:
+    """Delete the topics in the list at the end, so that Kafka is not busy between measurements.
+
+    A failure is only reported, so that it does not lose a result.
+    """
     from confluent_kafka import KafkaException
     from confluent_kafka.admin import AdminClient
 
-    client = AdminClient(KafkaConnection.from_env().client_config())
+    names: list[str] = []
     try:
-        client.delete_topics([name])[name].result(30)
-    except KafkaException as error:
-        print(f"Could not delete topic {name}: {error}", file=sys.stderr)
+        yield names
+    finally:
+        client = AdminClient(KafkaConnection.from_env().client_config())
+        for name, deleted in (client.delete_topics(names) if names else {}).items():
+            try:
+                deleted.result(30)
+            except KafkaException as error:
+                print(f"Could not delete topic {name}: {error}", file=sys.stderr)
 
 
 def backlog(results: Results, sizes: list[int], partitions: tuple[int, ...] = (1, 4)) -> None:
     """Fill a topic, then let the connector's stream process all of it."""
+    with _topics() as topics:
+        _backlog(results, sizes, partitions, topics)
+
+
+def _backlog(
+    results: Results, sizes: list[int], partitions: tuple[int, ...], topics: list[str]
+) -> None:
     spark = get_spark()
     spark.sparkContext.setLogLevel("ERROR")
     for records in sizes:
@@ -52,35 +70,45 @@ def backlog(results: Results, sizes: list[int], partitions: tuple[int, ...] = (1
         for count in partitions:
             topic = f"benchmark-{results.run}-{records}-{count}"
             _create_topic(topic, count)
-            try:
-                start = time.perf_counter()
-                request = {"topic": topic, "key_column": "customer"}
-                check(kafka_connector.kafka_write(request, df=events))
-                seconds = time.perf_counter() - start
-                results.add("streaming", "send to Kafka", records, seconds, parallel=count)
+            topics.append(topic)
+            start = time.perf_counter()
+            request = {"topic": topic, "key_column": "customer"}
+            check(kafka_connector.kafka_write(request, df=events))
+            seconds = time.perf_counter() - start
+            results.add("streaming", "send to Kafka", records, seconds, parallel=count)
 
-                attempt = iter(range(results.repeats))
+            attempt = iter(range(results.repeats))
 
-                def process(topic: str = topic, records: int = records, attempt=attempt) -> None:
-                    name = f"{topic}-{next(attempt)}"
-                    request = {"topic": topic, "stream_name": name, "row_schema": SCHEMA}
-                    try:
-                        result = check(kafka_connector.kafka_stream(request))
-                    finally:
-                        folder = FilesConnection.from_env().resolve(f"streams/{name}")
-                        shutil.rmtree(folder, ignore_errors=True)
-                    if result.row_count != records:
-                        raise RuntimeError(f"Expected {records} events, got {result.row_count}")
+            def process(topic: str = topic, records: int = records, attempt=attempt) -> None:
+                name = f"{topic}-{next(attempt)}"
+                request = {"topic": topic, "stream_name": name, "row_schema": SCHEMA}
+                try:
+                    result = check(kafka_connector.kafka_stream(request))
+                finally:
+                    folder = FilesConnection.from_env().resolve(f"streams/{name}")
+                    shutil.rmtree(folder, ignore_errors=True)
+                if result.row_count != records:
+                    raise RuntimeError(f"Expected {records} events, got {result.row_count}")
 
-                results.measure("streaming", "process backlog", records, process, parallel=count)
-            finally:
-                _delete_topic(topic)
+            results.measure("streaming", "process backlog", records, process, parallel=count)
 
 
 def steady(
     results: Results, rates: list[int], folder: Path, seconds: int = 60, partitions: int = 4
 ) -> None:
     """Send events at a fixed rate and measure the time from sending to being saved."""
+    with _topics() as topics:
+        _steady(results, rates, folder, seconds, partitions, topics)
+
+
+def _steady(
+    results: Results,
+    rates: list[int],
+    folder: Path,
+    seconds: int,
+    partitions: int,
+    topics: list[str],
+) -> None:
     from pyspark.sql import functions as F
 
     spark = get_spark()
@@ -89,6 +117,7 @@ def steady(
         topic = f"benchmark-{results.run}-rate-{rate}"
         root = folder / topic
         _create_topic(topic, partitions)
+        topics.append(topic)
         saved: dict[int, float] = {}
 
         def save(batch, number: int, root: Path = root, saved: dict = saved) -> None:
@@ -118,7 +147,6 @@ def steady(
             behind = time.perf_counter() - behind
         finally:
             query.stop()
-            _delete_topic(topic)
 
         events = spark.read.parquet((root / "data").as_posix())
         times = spark.createDataFrame(list(saved.items()), "batch INT, saved DOUBLE")

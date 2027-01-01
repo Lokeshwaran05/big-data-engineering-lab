@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS results (
 _MEDIANS = """
 SELECT kind, test, records, parallel, count(*) AS runs, median(seconds) AS seconds,
        records / median(seconds) AS per_second, max(bytes) / median(seconds) / 1e6 AS mb_per_second,
-       arg_min(detail, seconds) AS detail
+       max(CAST(detail ->> 'disk_gb' AS DOUBLE)) AS disk_gb, arg_min(detail, seconds) AS detail
 FROM results WHERE run = $1 OR $1 IS NULL
 GROUP BY kind, test, records, parallel ORDER BY kind, test, records, parallel
 """

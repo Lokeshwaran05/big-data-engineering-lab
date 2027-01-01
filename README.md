@@ -181,6 +181,8 @@ python -m mock_services.flight_server
 Sizes accept `k`, `m` and `b`. Set `SPARK_MASTER` to choose the number of cores or a cluster. On
 Windows, `files`, `backlog` and `steady` need `hadoop.dll`.
 
+For a Mac with 48 GB of memory, follow [docs/mac-benchmark.md](docs/mac-benchmark.md).
+
 To measure on GitHub's servers, run the **Benchmark** workflow from the Actions tab or push a branch
 whose name starts with `benchmark/`. The API is a local test server with a 50 ms delay, so it shows
 what the client can do, not how fast a real provider answers.

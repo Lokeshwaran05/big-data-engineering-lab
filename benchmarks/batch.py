@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 import time
@@ -72,6 +73,8 @@ def files(
     spark = get_spark()
     spark.sparkContext.setLogLevel("ERROR")
     cores = spark.sparkContext.defaultParallelism
+    cluster = re.match(r"local-cluster\[(\d+)", spark.sparkContext.master)
+    workers = f", {cluster[1]} workers" if cluster else ""
     customers = spark.range(CUSTOMERS).selectExpr("id AS customer", "id % 20 AS region")
     run_all(orders(spark, 100_000).groupBy("customer").count())  # Starting up is not measured.
 
@@ -84,7 +87,7 @@ def files(
             def write(path: Path = path, records: int = records) -> None:
                 orders(spark, records).write.mode("overwrite").parquet(path.as_posix())
 
-            results.measure("batch", "write Parquet", records, write, **about)
+            results.measure("batch", f"write Parquet{workers}", records, write, **about)
             about["size"] = sum(file.stat().st_size for file in path.glob("*.parquet"))
             table = spark.read.parquet(path.as_posix())
             tests = {
@@ -99,7 +102,7 @@ def files(
             for name in only:
                 df = tests[name]
                 results.measure(
-                    "batch", f"{name} Parquet", records, lambda df=df: run_all(df), **about
+                    "batch", f"{name} Parquet{workers}", records, lambda df=df: run_all(df), **about
                 )
         finally:
             shutil.rmtree(path, ignore_errors=True)

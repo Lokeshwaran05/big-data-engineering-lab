@@ -69,9 +69,12 @@ def main() -> None:
         speed = f"{row['per_second']:>13,.0f}/s"
         size = f"{row['mb_per_second']:>7,.0f} MB/s" if row["mb_per_second"] else " " * 12
         name = f"{row['kind']:<10}{row['test']:<26}{row['records']:>14,} x{row['parallel']:<4}"
-        print(f"{name}{row['seconds']:>9.2f} s {speed} {size} {row['detail']}")
+        print(
+            f"{name}{row['seconds']:>9.2f} s {speed} {size} {row['disk_gb'] or 0:>7.1f} GB disk"
+            f" {row['detail']}"
+        )
     if args.json:
-        columns = ["test", "records", "parallel", "seconds", "mb_per_second", "detail"]
+        columns = ["test", "records", "parallel", "seconds", "mb_per_second", "disk_gb", "detail"]
         rows = [[row[name] for name in columns] for row in medians]
         print("JSON " + json.dumps([[_short(value) for value in row] for row in rows]))
 
