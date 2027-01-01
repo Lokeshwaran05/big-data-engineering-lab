@@ -53,6 +53,22 @@ Errors are returned as `status="error"` with the reason in `metadata`, not raise
 DataFrames to each other by name: set `register_view` on a read, then use it as `source_view`
 in `postgres_write`.
 
+### Spark session
+
+Set `SPARK_WORKSPACE_DIR` in `.env` to the folder containing your `spark_session_manager.py`, and
+the connectors create their session with its `get_spark_session()`. If it is empty, they build a
+plain local session. A session that is already active is always reused.
+
+The connectors add the PostgreSQL driver to sessions they create. If you create the session
+yourself, for example from a preset, add the driver first:
+
+```python
+from connectors.spark import add_postgres_driver
+
+add_postgres_driver()
+spark = spark_light()  # The connectors now use this session
+```
+
 ### Reading the timings
 
 - `execution_time_sec` covers the whole call, including starting Spark if it is not running.

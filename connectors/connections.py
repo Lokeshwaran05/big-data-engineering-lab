@@ -114,6 +114,17 @@ class RedisConnection(_Connection):
         return cls._load("REDIS")
 
 
+class SparkSettings(_Connection):
+    """Where Spark sessions come from (``SPARK_*``)."""
+
+    workspace_dir: Path | None = None
+    master: str = "local[*]"
+
+    @classmethod
+    def from_env(cls) -> SparkSettings:
+        return cls._load("SPARK")
+
+
 def redact(text: str) -> str:
     """Remove configured secret values from text that may be logged or sent to an LLM."""
     for name in _SECRET_VARIABLES:

@@ -3,6 +3,8 @@
 By default the tests start their own throwaway PostgreSQL cluster and an in-process Redis
 substitute, and never touch the servers in your .env. With TEST_USE_SERVICES=1 (used in CI)
 they use the servers named by the POSTGRES_* and REDIS_* variables instead.
+
+Set SPARK_WORKSPACE_DIR in the shell to run them on that session manager's Spark session.
 """
 
 import os
@@ -36,6 +38,8 @@ def environment(tmp_path_factory):
         patch.setenv("DUCKDB_ALLOW_EXTERNAL_ACCESS", "false")
         patch.setenv("REDIS_KEY_PREFIX", "lakebench-test:")
         patch.setenv("SPARK_MASTER", "local[2]")
+        # Setting it, even to "", stops the value in .env from being used.
+        patch.setenv("SPARK_WORKSPACE_DIR", os.environ.get("SPARK_WORKSPACE_DIR", ""))
         if not USE_SERVICES:
             for name in ("DATABASE", "USER"):
                 patch.setenv(f"POSTGRES_{name}", "postgres")
