@@ -6,7 +6,8 @@ suits long runs better, because its cooling is made for them. Keep a MacBook Pro
 ## What to run
 
 Times are estimates for about 14 cores. They come from a 3-core M1 test machine, minus 30% because
-more cores never help in full.
+more cores never help in full. That machine was twice as slow on another day, so file tests could take up to
+twice as long.
 
 | Test | Sizes | Free disk needed | Time, with three repeats |
 |---|---|---|---|

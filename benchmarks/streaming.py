@@ -10,6 +10,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from benchmarks.batch import check
 from benchmarks.results import Results
@@ -17,15 +18,26 @@ from connectors import kafka_connector
 from connectors.connections import FilesConnection, KafkaConnection
 from connectors.spark import get_spark
 
+if TYPE_CHECKING:
+    from confluent_kafka.admin import AdminClient
+
 SCHEMA = "id BIGINT, customer INT, amount DOUBLE, note STRING"
 WARM_UP = 15
 
 
-def _create_topic(name: str, partitions: int) -> None:
-    from confluent_kafka.admin import AdminClient, NewTopic
+def _admin() -> AdminClient:
+    """Connect to Kafka. Requests sent before the connection is complete can be dropped."""
+    from confluent_kafka.admin import AdminClient
 
     client = AdminClient(KafkaConnection.from_env().client_config())
-    client.create_topics([NewTopic(name, partitions, 1)])[name].result(30)
+    client.list_topics(timeout=30)
+    return client
+
+
+def _create_topic(name: str, partitions: int) -> None:
+    from confluent_kafka.admin import NewTopic
+
+    _admin().create_topics([NewTopic(name, partitions, 1)])[name].result(30)
 
 
 @contextmanager
@@ -35,14 +47,12 @@ def _topics() -> Iterator[list[str]]:
     A failure is only reported, so that it does not lose a result.
     """
     from confluent_kafka import KafkaException
-    from confluent_kafka.admin import AdminClient
 
     names: list[str] = []
     try:
         yield names
     finally:
-        client = AdminClient(KafkaConnection.from_env().client_config())
-        for name, deleted in (client.delete_topics(names) if names else {}).items():
+        for name, deleted in (_admin().delete_topics(names) if names else {}).items():
             try:
                 deleted.result(30)
             except KafkaException as error:

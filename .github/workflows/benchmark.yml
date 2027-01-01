@@ -24,8 +24,10 @@ jobs:
           - { test: backlog, sizes: "1m,10m", copy: 1 }
           - { test: backlog, sizes: "1m,10m", copy: 2 }
           - { test: backlog, sizes: "1m,10m", copy: 3 }
-          - { test: steady, sizes: "1k,10k,50k,100k", copy: 1 }
-          - { test: steady, sizes: "50k,100k,200k", copy: 2 }
+          - { test: backlog, sizes: "1m,10m", copy: 4 }
+          - { test: backlog, sizes: "1m,10m", copy: 5 }
+          - { test: steady, sizes: "10k,50k,100k,200k", copy: 1 }
+          - { test: steady, sizes: "10k,50k,100k,200k", copy: 2 }
     name: ${{ matrix.test }} ${{ matrix.copy }}
     env:
       SPARK_MASTER: local[4]
@@ -40,6 +42,25 @@ jobs:
         run: |
           docker compose up -d kafka
           timeout 90 bash -c 'until python -c "from connectors import kafka_connector as k; raise SystemExit(not k.health_check().ok)"; do sleep 2; done'
+      - name: Temporary check of new Kafka clients
+        run: |
+          cat > /tmp/probe.py <<'P'
+          import collections
+          from confluent_kafka.admin import AdminClient, NewTopic
+          for wait in (False, True):
+              seen = collections.Counter()
+              for i in range(200):
+                  c = AdminClient({"bootstrap.servers": "localhost:9092"})
+                  if wait:
+                      c.list_topics(timeout=30)
+                  n = f"probe-{wait}-{i}"
+                  try:
+                      c.create_topics([NewTopic(n, 1, 1)])[n].result(30); seen["ok"] += 1
+                  except Exception as e:
+                      seen[str(e)[:60]] += 1
+              print(f"::notice title=result::probe wait={wait} {dict(seen)}")
+          P
+          python /tmp/probe.py 2>/dev/null
       # Servers have different processors, so fewer cores are only comparable on the same one.
       - if: matrix.test == 'files'
         run: for n in 1 2; do SPARK_MASTER="local[$n]" python -m benchmarks files --sizes 10m; done
@@ -56,7 +77,7 @@ jobs:
           echo "::notice title=result::$(grep '^JSON ' out.txt)"
           { echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - if: failure() && (matrix.test == 'backlog' || matrix.test == 'steady')
-        run: echo "::error title=output::$(docker compose logs kafka --since 10m | grep -v INFO | tail -c 3000 | tr '\n' '~')"
+        run: echo "::error title=output::$(docker compose logs kafka --since 10m | grep -E 'WARN|ERROR' | tail -c 3000 | tr '\n' '~')"
 
   # A small Mac, to check that the guide in docs/mac-benchmark.md works.
   macos:
