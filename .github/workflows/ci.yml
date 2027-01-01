@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan the full history for committed credentials
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.2 git /repo --redact
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Set these under Settings > Secrets and variables > Actions. The fallbacks only
+      # protect the throwaway containers below, and keep CI working for forks.
+      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD || 'ci-throwaway' }}
+      REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD || 'ci-throwaway' }}
+      TEST_USE_SERVICES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Start PostgreSQL and Redis
+        run: |
+          docker run -d -p 5432:5432 -e POSTGRES_PASSWORD postgres:17
+          docker run -d -p 6379:6379 redis:7 redis-server --requirepass "$REDIS_PASSWORD"
+          timeout 60 bash -c 'until pg_isready -h localhost -U postgres; do sleep 1; done'
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -ra
