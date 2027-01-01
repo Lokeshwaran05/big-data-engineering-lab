@@ -56,3 +56,25 @@ jobs:
           echo "::notice title=machine::$(lscpu | grep 'Model name' | tr -s ' ') $(free -g | awk 'NR==2{print $2}') GB"
           echo "::notice title=result::$(grep '^JSON ' out.txt)"
           { echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # A small Mac, to check that the guide in docs/mac-benchmark.md works.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      PYSPARK_SUBMIT_ARGS: --driver-memory 2g pyspark-shell
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Run, and show the result on the run page
+        run: |
+          set -o pipefail
+          {
+            python -m benchmarks files --sizes 1m,10m --repeats 2 &&
+            SPARK_MASTER="local-cluster[2,1,1024]" python -m benchmarks files --sizes 1m --repeats 2 &&
+            python -m benchmarks api --sizes 200k --repeats 2
+          } 2>err.txt | tee out.txt || {
+            echo "::error title=output::$(tail -c 1500 out.txt | tr '\n' '~')$(grep -v '^ *at \|WARN' err.txt | tail -c 2000 | sed 's/%/%25/g' | tr '\n' '~')"; exit 1; }
+          echo "::notice title=machine::$(sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize | tr '\n' ' ')"
+          python -m benchmarks report --json > out.txt
+          echo "::notice title=result::$(grep '^JSON ' out.txt)"

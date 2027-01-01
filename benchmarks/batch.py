@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +19,8 @@ if TYPE_CHECKING:
 
 CUSTOMERS = 100_000
 TABLE = "sample_benchmark"
+# Disk space per record: the Parquet files, and the scratch files of each query.
+BYTES = {"write": 50, "group": 5, "join": 100, "sort": 130}
 
 
 def orders(spark: SparkSession, records: int) -> DataFrame:
@@ -41,7 +45,30 @@ def check(result: ConnectorResult) -> ConnectorResult:
     return result
 
 
-def files(results: Results, sizes: list[int], folder: Path) -> None:
+def clean_up(spark: SparkSession) -> None:
+    """Delete the scratch files of earlier queries, which Spark keeps until Java frees memory."""
+    spark.sparkContext._jvm.System.gc()
+    time.sleep(2)
+
+
+def check_space(records: int, tests: tuple[str, ...], folder: Path) -> None:
+    """Stop before a test that could fill the disk."""
+    needed = records * sum(BYTES[test] for test in ("write", max(tests, key=BYTES.get)))
+    for place in (folder, Path(tempfile.gettempdir())):
+        free = shutil.disk_usage(place).free
+        if needed > free * 0.9:
+            raise RuntimeError(
+                f"{records:,} records need about {needed / 1e9:,.0f} GB, but {place} has only "
+                f"{free / 1e9:,.0f} GB free. Use fewer records, or --only group."
+            )
+
+
+def files(
+    results: Results,
+    sizes: list[int],
+    folder: Path,
+    only: tuple[str, ...] = ("group", "join", "sort"),
+) -> None:
     spark = get_spark()
     spark.sparkContext.setLogLevel("ERROR")
     cores = spark.sparkContext.defaultParallelism
@@ -50,7 +77,8 @@ def files(results: Results, sizes: list[int], folder: Path) -> None:
 
     for records in sizes:
         path = folder / f"orders-{records}"
-        about = {"parallel": cores}
+        check_space(records, only, folder)
+        about = {"parallel": cores, "prepare": lambda: clean_up(spark)}
         try:
 
             def write(path: Path = path, records: int = records) -> None:
@@ -60,16 +88,19 @@ def files(results: Results, sizes: list[int], folder: Path) -> None:
             about["size"] = sum(file.stat().st_size for file in path.glob("*.parquet"))
             table = spark.read.parquet(path.as_posix())
             tests = {
-                "group Parquet": table.groupBy("day").agg({"amount": "sum", "ref": "max"}),
+                "group": table.groupBy("day").agg({"amount": "sum", "ref": "max"}),
                 # The hint stops Spark from sending the small table to every worker, so that this
                 # measures a join that moves both tables.
-                "join Parquet": table.join(customers.hint("merge"), "customer")
+                "join": table.join(customers.hint("merge"), "customer")
                 .groupBy("region")
                 .agg({"amount": "sum", "ref": "max"}),
-                "sort Parquet": table.orderBy("ref"),
+                "sort": table.orderBy("ref"),
             }
-            for name, df in tests.items():
-                results.measure("batch", name, records, lambda df=df: run_all(df), **about)
+            for name in only:
+                df = tests[name]
+                results.measure(
+                    "batch", f"{name} Parquet", records, lambda df=df: run_all(df), **about
+                )
         finally:
             shutil.rmtree(path, ignore_errors=True)
 

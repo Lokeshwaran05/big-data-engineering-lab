@@ -32,14 +32,23 @@ def main() -> None:
     parser.add_argument(
         "--sizes", type=sizes, default=[1_000_000], help="Records, or events a second for steady."
     )
+    parser.add_argument(
+        "--only",
+        type=lambda text: tuple(text.split(",")),
+        default=("group", "join", "sort"),
+        help="Queries of the files test, for example group,sort.",
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--folder", type=Path, default=Path("data/benchmark"))
     parser.add_argument("--json", action="store_true", help="Print the medians as one JSON line.")
     args = parser.parse_args()
 
+    if unknown := set(args.only) - {"group", "join", "sort"}:
+        parser.error(f"unknown query: {', '.join(unknown)}")
+
     results = Results(args.folder / "results.duckdb", args.repeats)
     if args.test == "files":
-        batch.files(results, args.sizes, args.folder)
+        batch.files(results, args.sizes, args.folder, args.only)
     elif args.test == "postgres":
         add_packages("postgres")
         batch.postgres(results, args.sizes)

@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
+import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -27,6 +30,27 @@ SELECT kind, test, records, parallel, count(*) AS runs, median(seconds) AS secon
 FROM results WHERE run = $1 OR $1 IS NULL
 GROUP BY kind, test, records, parallel ORDER BY kind, test, records, parallel
 """
+
+
+class DiskUse:
+    """Record the most disk space that was in use at once, beyond what was used at the start."""
+
+    def __enter__(self) -> DiskUse:
+        self._folder = tempfile.gettempdir()
+        self._start = self._lowest = shutil.disk_usage(self._folder).free
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+        return self
+
+    def _watch(self) -> None:
+        while not self._done.wait(0.25):
+            self._lowest = min(self._lowest, shutil.disk_usage(self._folder).free)
+
+    def __exit__(self, *_: object) -> None:
+        self._done.set()
+        self._thread.join()
+        self.gigabytes = round((self._start - self._lowest) / 1e9, 2)
 
 
 class Results:
@@ -71,13 +95,24 @@ class Results:
         print(f"{kind} {test}: {records:,} x{parallel} {seconds:.2f} s {rate} {detail or ''}")
 
     def measure(
-        self, kind: str, test: str, records: int, action: Callable[[], float | None], **about: Any
+        self,
+        kind: str,
+        test: str,
+        records: int,
+        action: Callable[[], float | None],
+        *,
+        prepare: Callable[[], None] | None = None,
+        **about: Any,
     ) -> None:
         """Time an action several times. It may return its own time, to leave out preparation."""
         for repeat in range(1, self.repeats + 1):
-            start = time.perf_counter()
-            own_time = action()
-            seconds = own_time or time.perf_counter() - start
+            if prepare:
+                prepare()
+            with DiskUse() as disk:
+                start = time.perf_counter()
+                own_time = action()
+                seconds = own_time or time.perf_counter() - start
+            about["disk_gb"] = disk.gigabytes
             self.add(kind, test, records, seconds, repeat=repeat, **about)
 
     def medians(self, *, everything: bool = False) -> list[dict[str, Any]]:
