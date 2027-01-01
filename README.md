@@ -163,6 +163,28 @@ uvicorn mock_services.api:app
 python -m mock_services.flight_server
 ```
 
+## Benchmarks
+
+`python -m benchmarks TEST --sizes 1m,10m` runs each measurement three times and saves it in
+`data/benchmark/results.duckdb`. The summary shows medians.
+
+| Test | Measures |
+|---|---|
+| `files` | Spark writing, grouping, joining and sorting Parquet files |
+| `postgres` | The PostgreSQL connector with 1, 4 and 8 connections |
+| `api` | Fetching API pages with 1 to 128 requests open at once |
+| `rest` | The REST connector reading pages and sending webhooks |
+| `backlog` | `kafka_stream` working through waiting events |
+| `steady` | Delay from sending to saving, for `--sizes` events a second |
+| `report` | Nothing: shows every saved result |
+
+Sizes accept `k`, `m` and `b`. Set `SPARK_MASTER` to choose the number of cores or a cluster. On
+Windows, `files`, `backlog` and `steady` need `hadoop.dll`.
+
+To measure on GitHub's servers, run the **Benchmark** workflow from the Actions tab or push a branch
+whose name starts with `benchmark/`. The API is a local test server with a 50 ms delay, so it shows
+what the client can do, not how fast a real provider answers.
+
 ## Credentials
 
 All connections are defined in [`connectors/connections.py`](connectors/connections.py), which

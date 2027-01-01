@@ -1,0 +1,58 @@
+name: Benchmark
+
+# Runs on GitHub's servers only when asked: from the Actions tab, or by pushing a benchmark/ branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["benchmark/**"]
+
+permissions:
+  contents: read
+
+env:
+  POSTGRES_PASSWORD: benchmark-throwaway
+  PYSPARK_SUBMIT_ARGS: --driver-memory 8g pyspark-shell
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: files, sizes: "1m,10m,100m" }
+          - { test: postgres, sizes: "1m,10m" }
+          - { test: api, sizes: "1m" }
+          - { test: rest, sizes: "100k,1m" }
+          - { test: backlog, sizes: "1m,10m" }
+          - { test: steady, sizes: "1k,10k,50k,100k" }
+    name: ${{ matrix.test }}
+    env:
+      SPARK_MASTER: local[4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - if: matrix.test == 'postgres'
+        run: |
+          docker run -d -p 5432:5432 -e POSTGRES_PASSWORD postgres:17
+          timeout 60 bash -c 'until pg_isready -h localhost -U postgres; do sleep 1; done'
+      - if: matrix.test == 'backlog' || matrix.test == 'steady'
+        run: |
+          docker compose up -d kafka
+          timeout 90 bash -c 'until python -c "from connectors import kafka_connector as k; raise SystemExit(not k.health_check().ok)"; do sleep 2; done'
+      # Servers have different processors, so fewer cores are only comparable on the same one.
+      - if: matrix.test == 'files'
+        run: for n in 1 2; do SPARK_MASTER="local[$n]" python -m benchmarks files --sizes 10m; done
+      - name: Run, and show the result on the run page
+        run: |
+          lscpu | grep "Model name"; free -g | sed -n 2p; df -h . | tail -1
+          set -o pipefail
+          python -m benchmarks ${{ matrix.test }} --sizes ${{ matrix.sizes }} --json 2>err.txt | tee out.txt || {
+            echo "::error title=output::$(tail -c 1500 out.txt | tr '\n' '~')$(grep -v '^ *at \|WARN' err.txt | tail -c 2000 | sed 's/%/%25/g' | tr '\n' '~')"; exit 1; }
+          if [ "${{ matrix.test }}" = files ]; then
+            python -m benchmarks report --json > out.txt
+          fi
+          echo "::notice title=machine::$(lscpu | grep 'Model name' | tr -s ' ') $(free -g | awk 'NR==2{print $2}') GB"
+          echo "::notice title=result::$(grep '^JSON ' out.txt)"
+          { echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

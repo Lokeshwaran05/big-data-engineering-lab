@@ -1,0 +1,87 @@
+"""Where measurements are kept: one DuckDB table with a row per repeat."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+_TABLE = """
+CREATE TABLE IF NOT EXISTS results (
+    run VARCHAR, started TIMESTAMPTZ, machine VARCHAR, kind VARCHAR, test VARCHAR,
+    records BIGINT, bytes BIGINT, parallel INTEGER, repeat INTEGER, seconds DOUBLE, detail JSON
+)
+"""
+_MEDIANS = """
+SELECT kind, test, records, parallel, count(*) AS runs, median(seconds) AS seconds,
+       records / median(seconds) AS per_second, max(bytes) / median(seconds) / 1e6 AS mb_per_second,
+       arg_min(detail, seconds) AS detail
+FROM results WHERE run = $1 OR $1 IS NULL
+GROUP BY kind, test, records, parallel ORDER BY kind, test, records, parallel
+"""
+
+
+class Results:
+    def __init__(self, path: Path, repeats: int = 3) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = duckdb.connect(str(path))
+        self.database.execute(_TABLE)
+        self.repeats = repeats
+        self.run = uuid.uuid4().hex[:8]
+        self.machine = f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs"
+
+    def add(
+        self,
+        kind: str,
+        test: str,
+        records: int,
+        seconds: float,
+        *,
+        parallel: int = 1,
+        size: int | None = None,
+        repeat: int = 1,
+        **detail: Any,
+    ) -> None:
+        """Save one measurement at once, so that a later crash does not lose it."""
+        self.database.execute(
+            "INSERT INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                self.run,
+                datetime.now(UTC),
+                self.machine,
+                kind,
+                test,
+                records,
+                size,
+                parallel,
+                repeat,
+                seconds,
+                json.dumps(detail),
+            ],
+        )
+        rate = f"{records / seconds:>14,.0f} records/s"
+        print(f"{kind} {test}: {records:,} x{parallel} {seconds:.2f} s {rate} {detail or ''}")
+
+    def measure(
+        self, kind: str, test: str, records: int, action: Callable[[], float | None], **about: Any
+    ) -> None:
+        """Time an action several times. It may return its own time, to leave out preparation."""
+        for repeat in range(1, self.repeats + 1):
+            start = time.perf_counter()
+            own_time = action()
+            seconds = own_time or time.perf_counter() - start
+            self.add(kind, test, records, seconds, repeat=repeat, **about)
+
+    def medians(self, *, everything: bool = False) -> list[dict[str, Any]]:
+        run = None if everything else self.run
+        rows = self.database.execute(_MEDIANS, [run])
+        names = [column[0] for column in rows.description]
+        return [dict(zip(names, row, strict=True)) for row in rows.fetchall()]
