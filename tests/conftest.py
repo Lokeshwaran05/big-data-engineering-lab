@@ -41,6 +41,7 @@ def environment(tmp_path_factory):
         patch.setenv("DLT_DATA_DIR", str(root / "dlt"))
         patch.setenv("SPARK_MASTER", "local[2]")
         # Setting it, even to "", stops the value in .env from being used.
+        patch.setenv("SECRETS_ENV_FILE", "")  # Never use real credentials in tests.
         patch.setenv("SPARK_WORKSPACE_DIR", os.environ.get("SPARK_WORKSPACE_DIR", ""))
         if not USE_SERVICES:
             for name in ("DATABASE", "USER"):

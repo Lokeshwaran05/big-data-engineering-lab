@@ -171,6 +171,7 @@ holds setting names and never values. The same variable names are used everywher
 | Where | Source of values |
 | --- | --- |
 | Your machine | `.env`, which is git-ignored |
+| Your machine, shared by several projects | A file outside the repository, named by `SECRETS_ENV_FILE` in `.env` |
 | CI | GitHub Actions Secrets `POSTGRES_PASSWORD` and `REDIS_PASSWORD` |
 | Production | A secret manager that sets environment variables |
 

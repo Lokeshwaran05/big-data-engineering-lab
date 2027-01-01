@@ -4,10 +4,11 @@ This file describes *which* settings exist; it never contains their values.
 Values are read from environment variables, which come from:
 
 * a git-ignored ``.env`` file on a developer machine (see ``.env.example``);
+* optionally a credentials file shared by several projects, named by ``SECRETS_ENV_FILE``;
 * GitHub Actions Secrets in CI (see ``.github/workflows/ci.yml``);
 * a secret manager that injects environment variables in production.
 
-Variables that are already set always win over ``.env``. Each class reads
+Variables that are already set win over ``.env``, which wins over the shared file. Each class reads
 ``<PREFIX>_<FIELD>``, so ``MySQLConnection.password`` comes from ``MYSQL_PASSWORD``.
 """
 
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import ClassVar, Literal, Self
 from urllib.parse import quote_plus
 
-from dotenv import find_dotenv, load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 _NO_PASSWORD = SecretStr("")
@@ -26,6 +27,23 @@ _NO_PASSWORD = SecretStr("")
 
 def _port(default: int):
     return Field(default, ge=1, le=65535)
+
+
+def _lookup(names: list[str]) -> dict[str, str]:
+    """Find settings in the environment, then ``.env``, then the shared credentials file.
+
+    The shared file is not copied into the environment: it may hold keys of other projects,
+    which Spark and other child processes would inherit. Empty means "not configured".
+    """
+    load_dotenv(find_dotenv(usecwd=True), override=False)
+    shared = {}
+    if location := os.environ.get("SECRETS_ENV_FILE"):
+        path = Path(location).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"SECRETS_ENV_FILE does not exist: {path}")
+        shared = dotenv_values(path, interpolate=False)
+    found = {name: os.environ.get(name) or shared.get(name) for name in names}
+    return {name: value for name, value in found.items() if value}
 
 
 class _Connection(BaseModel):
@@ -36,13 +54,8 @@ class _Connection(BaseModel):
 
     @classmethod
     def from_env(cls) -> Self:
-        load_dotenv(find_dotenv(usecwd=True), override=False)
-        values = {}
-        for name in cls.model_fields:
-            value = os.environ.get(f"{cls.prefix}_{name.upper()}")
-            if value:  # An empty variable means "not configured".
-                values[name] = value
-        return cls(**values)
+        fields = {f"{cls.prefix}_{name.upper()}": name for name in cls.model_fields}
+        return cls(**{fields[name]: value for name, value in _lookup(list(fields)).items()})
 
     def secret(self, field: str = "password") -> str:
         """Return a secret in plain text. Never log the result."""
@@ -485,11 +498,16 @@ def _connection_classes(parent: type[_Connection] = _Connection) -> list[type[_C
 
 def redact(text: str) -> str:
     """Remove configured secret values from text that may be logged or sent to an LLM."""
-    for connection in _connection_classes():
-        for name, field in connection.model_fields.items():
-            if "SecretStr" not in str(field.annotation):
-                continue
-            secret = os.environ.get(f"{connection.prefix}_{name.upper()}")
-            if secret:
-                text = text.replace(secret, "***").replace(quote_plus(secret), "***")
+    names = [
+        f"{connection.prefix}_{name.upper()}"
+        for connection in _connection_classes()
+        for name, field in connection.model_fields.items()
+        if "SecretStr" in str(field.annotation)
+    ]
+    try:
+        secrets = _lookup(names).values()
+    except OSError:  # The shared file is unreadable, so nothing was loaded from it.
+        secrets = [value for name in names if (value := os.environ.get(name))]
+    for secret in secrets:
+        text = text.replace(secret, "***").replace(quote_plus(secret), "***")
     return text

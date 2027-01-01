@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 from pydantic import SecretStr
@@ -67,3 +68,26 @@ def test_kafka_password_is_escaped_in_jaas_config():
     )
     jaas = settings.spark_options()["kafka.sasl.jaas.config"]
     assert jaas.endswith('password="a\\"b\\\\c";')
+
+
+def test_shared_credentials_file(monkeypatch, tmp_path):
+    from connectors.connections import Neo4jConnection, redact
+
+    shared = tmp_path / "master.env"
+    shared.write_text(
+        "NEO4J_PASSWORD=shared$ecret\nNEO4J_DATABASE=other\nUNRELATED_API_KEY=private\n"
+    )
+    monkeypatch.setenv("SECRETS_ENV_FILE", str(shared))
+    monkeypatch.setenv("NEO4J_PASSWORD", "")  # Empty, as in a fresh .env.
+    monkeypatch.setenv("NEO4J_DATABASE", "mine")
+
+    settings = Neo4jConnection.from_env()
+    assert settings.secret() == "shared$ecret"
+    assert settings.database == "mine"
+    assert "shared$ecret" not in redact("failed with shared$ecret")
+    assert "UNRELATED_API_KEY" not in os.environ
+    assert os.environ["NEO4J_PASSWORD"] == ""
+
+    monkeypatch.setenv("SECRETS_ENV_FILE", str(tmp_path / "missing.env"))
+    with pytest.raises(FileNotFoundError, match="SECRETS_ENV_FILE"):
+        Neo4jConnection.from_env()
