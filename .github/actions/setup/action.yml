@@ -14,5 +14,5 @@ runs:
       with:
         enable-cache: true
         cache-dependency-glob: pyproject.toml
-    - run: uv pip install --system -e ".[all,dev]"
+    - run: uv pip install --system -e ".[all,dev,notebook]"
       shell: bash

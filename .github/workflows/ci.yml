@@ -51,6 +51,8 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -ra --ignore tests/test_services.py
+      - name: Run the sample notebook with PostgreSQL, Redis and DuckDB
+        run: jupyter execute notebooks/sample_databases.ipynb
 
   services:
     runs-on: ubuntu-latest

@@ -34,7 +34,10 @@ all = [
     "pymongo>=4.8",
     "PyMySQL[rsa]>=1.1",
     "qdrant-client>=1.12",
+    # cassandra-driver needs the asyncore module there, which Python 3.12 removed.
+    "pyasyncore>=1.0; sys_platform == 'win32' and python_version >= '3.12'",
 ]
+notebook = ["ipykernel>=6.29", "nbclient>=0.10"]
 dev = [
     "fakeredis>=2.26",
     "fastapi>=0.115",
@@ -58,3 +61,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "BLE"]
+
+[tool.ruff.lint.per-file-ignores]
+"*.ipynb" = ["E402", "F403", "F405"]

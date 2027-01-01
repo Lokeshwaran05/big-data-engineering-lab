@@ -8,7 +8,7 @@ a tool to an AI agent, and they all return the same `ConnectorResult`.
 Requires Python 3.11+ and Java 17 or 21. The JVM packages are for Spark 4.3.
 
 ```shell
-uv pip install -e ".[all,dev]"
+uv pip install -e ".[all,dev,notebook]"
 cp .env.example .env
 ```
 
@@ -104,6 +104,12 @@ reply = result.model_dump_json()  # Never includes the DataFrame
 Errors are returned as `status="error"` with the reason in `metadata`, not raised. Tools pass
 DataFrames to each other by name: set `register_view` on a read, then use it as `source_view` in a
 write to any other system.
+
+### Sample notebook
+
+[`notebooks/sample_databases.ipynb`](notebooks/sample_databases.ipynb) writes five sample customers
+to every database that is running and reads them back. It only touches tables whose names start
+with `sample`, and skips databases that are not available.
 
 ### Spark session
 

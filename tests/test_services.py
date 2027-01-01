@@ -33,6 +33,7 @@ from connectors import (
 )
 from connectors.connections import CassandraConnection, IgniteConnection, S3Connection
 from connectors.spark import PACKAGES
+from samples.databases import CUSTOMERS, DATABASES, customers
 
 ENABLED = set(filter(None, os.environ.get("TEST_SERVICES", "").split(",")))
 
@@ -431,3 +432,21 @@ def test_mqtt(spark):
     assert results[0].spark_df.first().topic == "sensors/room1"
     nothing = {"topic": "quiet", "duration_seconds": 1}
     assert check(mqtt_connector.mqtt_read(nothing)).row_count == 0
+
+
+# --- Sample data -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=service(name))
+        for name in DATABASES
+        if name not in ("postgres", "redis", "duckdb")  # Covered by running the notebook.
+    ],
+)
+def test_sample_data_can_be_loaded_twice(spark, name):
+    wait_for(DATABASES[name].health_check)
+    for _ in range(2):
+        result = check(DATABASES[name].load(customers(spark)))
+    assert result.row_count == (None if name == "trino" else len(CUSTOMERS))
