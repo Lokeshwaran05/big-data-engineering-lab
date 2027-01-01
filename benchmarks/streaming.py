@@ -37,7 +37,8 @@ def _admin() -> AdminClient:
 def _create_topic(name: str, partitions: int) -> None:
     from confluent_kafka.admin import NewTopic
 
-    _admin().create_topics([NewTopic(name, partitions, 1)])[name].result(30)
+    client = _admin()  # Kept in a variable: a discarded client never gets its answer.
+    client.create_topics([NewTopic(name, partitions, 1)])[name].result(30)
 
 
 @contextmanager
@@ -52,11 +53,12 @@ def _topics() -> Iterator[list[str]]:
     try:
         yield names
     finally:
-        for name, deleted in (_admin().delete_topics(names) if names else {}).items():
-            try:
+        try:
+            client = _admin()
+            for deleted in (client.delete_topics(names) if names else {}).values():
                 deleted.result(30)
-            except KafkaException as error:
-                print(f"Could not delete topic {name}: {error}", file=sys.stderr)
+        except (KafkaException, TimeoutError) as error:
+            print(f"Could not delete the topics {names}: {error!r}", file=sys.stderr)
 
 
 def backlog(results: Results, sizes: list[int], partitions: tuple[int, ...] = (1, 4)) -> None:

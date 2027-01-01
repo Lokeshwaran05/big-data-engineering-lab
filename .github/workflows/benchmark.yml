@@ -21,14 +21,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { test: backlog, sizes: "1m,10m", copy: 1 }
-          - { test: backlog, sizes: "1m,10m", copy: 2 }
-          - { test: backlog, sizes: "1m,10m", copy: 3 }
-          - { test: backlog, sizes: "1m,10m", copy: 4 }
-          - { test: backlog, sizes: "1m,10m", copy: 5 }
-          - { test: steady, sizes: "10k,50k,100k,200k", copy: 1 }
-          - { test: steady, sizes: "10k,50k,100k,200k", copy: 2 }
-    name: ${{ matrix.test }} ${{ matrix.copy }}
+          - { test: files, sizes: "1m,10m,100m" }
+          - { test: postgres, sizes: "1m,10m" }
+          - { test: api, sizes: "1m" }
+          - { test: rest, sizes: "100k,1m" }
+          - { test: backlog, sizes: "1m,10m" }
+          - { test: steady, sizes: "1k,10k,50k,100k" }
+    name: ${{ matrix.test }}
     env:
       SPARK_MASTER: local[4]
     steps:
@@ -42,25 +41,6 @@ jobs:
         run: |
           docker compose up -d kafka
           timeout 90 bash -c 'until python -c "from connectors import kafka_connector as k; raise SystemExit(not k.health_check().ok)"; do sleep 2; done'
-      - name: Temporary check of new Kafka clients
-        run: |
-          cat > /tmp/probe.py <<'P'
-          import collections
-          from confluent_kafka.admin import AdminClient, NewTopic
-          for wait in (False, True):
-              seen = collections.Counter()
-              for i in range(200):
-                  c = AdminClient({"bootstrap.servers": "localhost:9092"})
-                  if wait:
-                      c.list_topics(timeout=30)
-                  n = f"probe-{wait}-{i}"
-                  try:
-                      c.create_topics([NewTopic(n, 1, 1)])[n].result(30); seen["ok"] += 1
-                  except Exception as e:
-                      seen[str(e)[:60]] += 1
-              print(f"::notice title=result::probe wait={wait} {dict(seen)}")
-          P
-          python /tmp/probe.py 2>/dev/null
       # Servers have different processors, so fewer cores are only comparable on the same one.
       - if: matrix.test == 'files'
         run: for n in 1 2; do SPARK_MASTER="local[$n]" python -m benchmarks files --sizes 10m; done

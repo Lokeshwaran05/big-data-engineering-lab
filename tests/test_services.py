@@ -375,6 +375,24 @@ def test_kafka(env, spark, request):
 
 
 @KAFKA
+def test_benchmark_topics(env):
+    """Topics are really created, and deleted at the end."""
+    from benchmarks import streaming
+
+    wait_for(kafka_connector.health_check)
+    name = "benchmark-topic-test"
+    with streaming._topics() as topics:
+        streaming._create_topic(name, 3)
+        topics.append(name)
+        client = streaming._admin()
+        assert len(client.list_topics(timeout=30).topics[name].partitions) == 3
+    wait_until_gone = time.monotonic() + 30
+    while name in client.list_topics(timeout=30).topics:
+        assert time.monotonic() < wait_until_gone
+        time.sleep(0.5)
+
+
+@KAFKA
 def test_debezium_events(env, spark):
     """Uses hand-written events in Debezium's format, not a running Debezium server."""
     wait_for(debezium_connector.health_check)
